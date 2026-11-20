@@ -222,7 +222,7 @@ interface IPluginReceiverSessionV1 {
 
 ## 5. `IHostReceiverControllerV1`
 
-Host-provided controller interface passed into `openReceiverSession()`. All methods are non-blocking `oneway`.
+Host-provided controller interface passed into `openReceiverSession()`. Methods returning `boolean` block until the host answers; the rest are `oneway`.
 
 ```aidl
 package com.bitperfect.player.sdk.plugin;
@@ -238,6 +238,13 @@ interface IHostReceiverControllerV1 {
     oneway void updateQueue(in List<TrackRefDto> tracks, int activeIndex);
     oneway void stop();
     oneway void prepareQueue(in List<TrackRefDto> tracks, int activeIndex, long startPositionMs, boolean autoplay);
-    oneway void setDeviceMuted(boolean isMuted);
+    boolean setDeviceMuted(boolean isMuted);
+    // API 10 (ApiLevel.RECEIVER_REPEAT). true = applied; false = not the owner, unknown mode, or host below API 10.
+    // The host restores the user's own repeat mode when receiver ownership ends.
+    boolean setRepeatMode(int mode);
+
+    const int REPEAT_OFF = 0;
+    const int REPEAT_ONE = 1;
+    const int REPEAT_ALL = 2;
 }
 ```

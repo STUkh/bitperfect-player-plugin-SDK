@@ -12,4 +12,10 @@ interface IHostReceiverControllerV1 {
     oneway void stop();
     oneway void prepareQueue(in List<TrackRefDto> tracks, int activeIndex, long startPositionMs, boolean autoplay);
     boolean setDeviceMuted(boolean isMuted);
+    // API 10: false = not the owner, unknown mode or older host; the host restores the user's repeat when ownership ends.
+    boolean setRepeatMode(int mode);
+
+    const int REPEAT_OFF = 0;
+    const int REPEAT_ONE = 1;
+    const int REPEAT_ALL = 2;
 }

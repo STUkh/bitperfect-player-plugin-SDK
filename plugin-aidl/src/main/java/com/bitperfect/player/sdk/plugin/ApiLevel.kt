@@ -3,7 +3,7 @@ package com.bitperfect.player.sdk.plugin
 /** Wire-contract API levels; the host and every plugin compare against these names, never bare numbers. */
 object ApiLevel {
     /** Level this SDK build speaks; plugins report it from getApiVersion, the host advertises it. */
-    const val CURRENT = 9
+    const val CURRENT = 10
 
     /** Oldest plugin level the host still binds. */
     const val MIN_PLUGIN = 1
@@ -19,6 +19,9 @@ object ApiLevel {
 
     /** cancelRequest and `_bp_request_id` in paramsJson. */
     const val CANCEL_REQUEST = 9
+
+    /** IHostReceiverControllerV1.setRepeatMode exists; a false return from an older host means unsupported. */
+    const val RECEIVER_REPEAT = 10
 
     /** Level reported by the renderer and DSP bases: their cancelRequest is a no-op, so they do not claim 9. */
     const val RENDERER_DEFAULT = 7
