@@ -12,7 +12,7 @@ interface IHostReceiverControllerV1 {
     oneway void stop();
     oneway void prepareQueue(in List<TrackRefDto> tracks, int activeIndex, long startPositionMs, boolean autoplay);
     boolean setDeviceMuted(boolean isMuted);
-    // API 10: false = not the owner, unknown mode or older host; the host restores the user's repeat when ownership ends.
+    // API 10: false = unknown mode or older host; a mode sent before the plugin owns playback applies when it does, and the user's repeat returns when ownership ends.
     boolean setRepeatMode(int mode);
 
     const int REPEAT_OFF = 0;
