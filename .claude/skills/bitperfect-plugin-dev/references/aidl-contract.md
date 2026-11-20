@@ -1,4 +1,4 @@
-# Bitperfect Player Out-of-Process AIDL Contract Reference (API Level 7)
+# Bitperfect Player Out-of-Process AIDL Contract Reference (API Level 10)
 
 Authoritative AIDL contract specification for Bitperfect Player plugins. All transactions use explicit, append-only transaction IDs.
 
@@ -93,6 +93,9 @@ interface IBitperfectPluginV1 {
 
     // SOURCE: pre-resolve the next stream descriptor for gapless transition.
     @nullable StreamDescriptorDto prepareNextStream(in TrackRefDto track, int maxBitDepth, int maxSampleRate) = 22;
+
+    // PAGES (API 9): cancel the in-flight renderPage/dispatchAction tagged with this _bp_request_id.
+    oneway void cancelRequest(String requestId) = 23;
 }
 ```
 
@@ -216,6 +219,9 @@ interface IPluginReceiverSessionV1 {
 
     // Host reports active hardware/software volume fraction (0.0..1.0) and mute status.
     oneway void onDeviceVolumeChanged(float volumeFraction, boolean isMuted);
+
+    // Host reports a playback error for trackId with errorCode and errorMessage.
+    oneway void onPlaybackError(String trackId, int errorCode, String errorMessage);
 }
 
 ---
@@ -246,5 +252,45 @@ interface IHostReceiverControllerV1 {
     const int REPEAT_OFF = 0;
     const int REPEAT_ONE = 1;
     const int REPEAT_ALL = 2;
+}
+```
+
+---
+
+## 6. `IPluginHttpHandlerV1`
+
+Handler for HTTP requests routed to a network service endpoint. Passed to `registerNetworkService()` or `registerServiceEndpoint()`.
+
+```aidl
+package com.bitperfect.player.sdk.plugin;
+
+import com.bitperfect.player.sdk.plugin.dto.HttpResponseDto;
+
+interface IPluginHttpHandlerV1 {
+    HttpResponseDto handleHttpRequest(String method, String path, in byte[] body);
+}
+```
+
+---
+
+## 7. `IPluginNetworkGatewayV1`
+
+Registers and unregisters mDNS-advertised HTTP service endpoints.
+
+```aidl
+package com.bitperfect.player.sdk.plugin;
+
+import com.bitperfect.player.sdk.plugin.IPluginHttpHandlerV1;
+
+interface IPluginNetworkGatewayV1 {
+    int registerServiceEndpoint(
+        String serviceType,
+        String serviceName,
+        in List<String> paths,
+        in Map<String, String> txtAttributes,
+        in IPluginHttpHandlerV1 handler
+    );
+
+    void unregisterServiceEndpoint(int registrationId);
 }
 ```

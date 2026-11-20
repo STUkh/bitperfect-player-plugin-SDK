@@ -1,4 +1,4 @@
-# Bitperfect Player Plugin SDK (API Level 6)
+# Bitperfect Player Plugin SDK (API Level 10)
 
 Official open-source Software Development Kit (SDK) for building external, independent plugins for **Bitperfect Player** on Android.
 
@@ -74,7 +74,7 @@ AI coding agents (Claude Code, Cursor, Windsurf, Copilot, Cline, etc.) can start
 * **Plugin Dev Skill**: Consult [`.claude/skills/bitperfect-plugin-dev/SKILL.md`](.claude/skills/bitperfect-plugin-dev/SKILL.md) and reference guides before generating or editing plugin code.
 ---
 
-## 4. Capabilities Reference Table (API Level 6)
+## 4. Capabilities Reference Table (API Level 10)
 
 Plugins declare their capabilities as an integer bitmask via `<meta-data android:name="com.bitperfect.plugin.CAPABILITIES" ... />` and `capabilities()`:
 
