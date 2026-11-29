@@ -140,6 +140,21 @@ Use these for a service that keeps per-user data (cache DB, id sets, playlist ca
 * `AccountScopes(parent, factory, deleteStorage, owner, legacyCleanup, authRequired)` owns the one live scope in `current`. The plugin has ONE storage (one DB file). `owner` (`StorageOwner`; `FileStorageOwner(file)` writes with temp + rename) holds the id of the account that owns it. `open(userId)` reuses the same user and tears down a different one first. When `owner.read() != userId`, `open` calls `deleteStorage()`, then `owner.write(userId)`, then `factory(userId)`; so a crash between the delete and the owner write wipes again on the next open. `require()` throws `authRequired()` (default `AuthRequiredException`). `detach()` clears the reference at once and does the teardown in the background (cancel, join, `close()`, `deleteStorage()`, `owner.write(null)`). `logout(clear)` waits for the teardown and then runs `clear` even when it failed. `legacyCleanup` runs once at start; `legacyPerUserDatabases(names, prefix, keep)` lists old per-user DB files to delete. Use one `AccountScopes` for login, session expiry and logout, so no path leaves the old user's data readable.
 * `StagedLibrarySync(pager, store, scope, stallMs, pageSize, cap, onProgress)` copies a remote list (newest first) into a staging table and replaces the visible table in one `swap` transaction. It never clears the visible table first. The cursor (`sync_offset`, `sync_total`, `sync_head_id`) lives in the store, so a cancelled or failed run resumes when the server total and newest id are unchanged. `ensureRunning()` starts one job per account and returns the running job if there is one. There is no total deadline: only a step with no progress for `stallMs` fails the run. Implement `LibraryPager` (`probe()` gives `LibraryHead(total, headId)`; `page(offset, limit)`) and `StagingStore` (meta, staging count, `stage`, `swap`, `isUpToDate`). Render from the visible table or the first network page, and show `onProgress` as "done / total".
 
+### Routes the host opens: `artist` and `album` (no API change)
+
+The host opens these routes itself when the user taps the artist or the album of a playing track from your plugin (full player, track menu). Declare both routes if you want this to work.
+
+| Route | Params |
+|---|---|
+| `artist` | `id`, `name`, optional `trackId` |
+| `album` | `id`, optional `album` (title), optional `artist`, optional `trackId` |
+
+* `id` is your catalog id when the host knows it. Otherwise `id` is the artist name or the album title. Do not trust its format: check it, and fall back when the lookup fails.
+* `trackId` is your own track id of the playing track (the `trackId` you sent in `PlaybackTrackDto` or `TrackRefDto`). Use it before a name search: load the track and take its artist id or album id. This gives the exact entity.
+* Resolution order: valid catalog `id` → `trackId` lookup → name search → an empty page (`empty`) such as "Not found". Show your error page only for real errors (network, server).
+* The next page of the same screen comes with the same params and a `pageToken`. Keep the resolved id in memory (a small bounded map), so later pages do not search again.
+* Plugins that do not read `trackId` keep working: the host only adds keys.
+
 ---
 
 ## 6. Descriptor Constraints (Enforced at Parse)
