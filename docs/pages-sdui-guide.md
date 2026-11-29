@@ -149,7 +149,7 @@ The host opens these routes itself when the user taps the artist or the album of
 | `artist` | `id`, `name`, optional `trackId` |
 | `album` | `id`, optional `album` (title), optional `artist`, optional `trackId` |
 
-* `id` is your catalog id when the host knows it. Otherwise `id` is the artist name or the album title. Do not trust its format: check it, and fall back when the lookup fails.
+* `id` is your catalog id when the host knows it. Otherwise the host sends the name as `id`: then `id` equals `name` (artist) or `album` (album). Treat such an `id` as a name, even when it looks like a catalog id (a band "311", an album "25"). Do not trust the format of other ids either: fall back when the lookup fails.
 * `trackId` is your own track id of the playing track (the `trackId` you sent in `PlaybackTrackDto` or `TrackRefDto`). Use it before a name search: load the track and take its artist id or album id. This gives the exact entity.
 * Resolution order: valid catalog `id` → `trackId` lookup → name search → an empty page (`empty`) such as "Not found". Show your error page only for real errors (network, server).
 * The next page of the same screen comes with the same params and a `pageToken`. Keep the resolved id in memory (a small bounded map), so later pages do not search again.
