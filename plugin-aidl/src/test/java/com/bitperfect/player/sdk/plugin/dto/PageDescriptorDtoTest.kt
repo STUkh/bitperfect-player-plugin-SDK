@@ -1,394 +1,353 @@
 package com.bitperfect.player.sdk.plugin.dto
 
+import android.os.BadParcelableException
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
-import org.junit.jupiter.api.Assertions.assertArrayEquals
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
-import java.util.zip.Deflater
+import java.io.IOException
+import java.io.InputStream
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.Random
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPOutputStream
 
 class PageDescriptorDtoTest {
-
     @Test
-    fun `pack small json within 256 KB routes to Tier 1 inline raw string`() {
-        val smallJson = "{\"v\":1,\"title\":\"Small Home\",\"items\":[1,2,3]}"
-        assertTrue(smallJson.toByteArray(StandardCharsets.UTF_8).size <= PageDescriptorDto.INLINE_THRESHOLD_BYTES)
-
-        val dto = PageDescriptorDto.pack(smallJson, baseVersion = 1)
-        assertEquals(1, dto.contractVersion)
-        assertEquals(1, dto.baseVersion)
-        assertEquals(smallJson, dto.rawJson)
+    fun `small page is inline and retains legacy equality and destructuring`() {
+        val value = "{\"v\":1,\"title\":\"Home\"}"
+        val dto = PageDescriptorDto.pack(value, 1)
+        val (version, json) = dto
+        assertEquals(1, version)
+        assertEquals(value, json)
+        assertEquals(value, dto.rawJson)
         assertNull(dto.compressedBytes)
         assertNull(dto.pfd)
-        assertEquals(smallJson, dto.json)
         assertEquals(0, dto.describeContents())
+        assertEquals(dto, PageDescriptorDto.pack(value, 1))
+        assertEquals(dto.hashCode(), PageDescriptorDto.pack(value, 1).hashCode())
+        assertNotEquals(dto, PageDescriptorDto.pack(value, 2))
+        assertSame(dto, dto.toLegacy())
     }
 
     @Test
-    fun `pack medium json routes to Tier 2 compressed GZIP blob`() {
-        // Build JSON > 256 KB but <= 512 KB compressed
-        val repeatCount = 3000
-        val mediumJson = "{\"v\":1,\"tracks\":[" + (1..repeatCount).joinToString(",") {
-            "{\"id\":\"track_$it\",\"title\":\"Long Track Title Number $it\",\"performer\":\"Artist Name\",\"album\":\"Sample Album Title\"}"
-        } + "]}"
-        val rawSize = mediumJson.toByteArray(StandardCharsets.UTF_8).size
-        assertTrue(rawSize > PageDescriptorDto.INLINE_THRESHOLD_BYTES)
-
-        val dto = PageDescriptorDto.pack(mediumJson, baseVersion = 2)
-        assertEquals(2 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, dto.contractVersion)
-        assertEquals(2, dto.baseVersion)
-        assertNotNull(dto.compressedBytes)
-        assertTrue(dto.compressedBytes!!.size <= PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES)
-        assertNull(dto.pfd)
-        assertEquals(0, dto.describeContents())
-
-        // Transparent lazy decompression
-        assertEquals(mediumJson, dto.json)
+    fun `inline budget counts UTF16 terminator length prefix and alignment`() {
+        val boundary = "x".repeat((PageDescriptorDto.INLINE_THRESHOLD_BYTES - 10) / 2)
+        assertTrue(PageDescriptorDto.fitsInline(boundary))
+        assertFalse(PageDescriptorDto.fitsInline(boundary + "x"))
+        assertEquals(1, PageDescriptorDto.pack(boundary).contractVersion)
+        assertEquals(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, PageDescriptorDto.pack(boundary + "x").contractVersion)
+        assertTrue(PageDescriptorDto.fitsInline("界".repeat(boundary.length)))
+        assertFalse(PageDescriptorDto.fitsInline("😀".repeat(boundary.length / 2 + 1)))
     }
 
     @Test
-    fun `pack extreme payload routes to Tier 3 streaming transport`() {
-        // Create an extreme payload that compresses to > 512 KB
-        // Highly random or large payload so GZIP doesn't compress below 512 KB
-        val sb = StringBuilder(2 * 1024 * 1024)
-        sb.append("{\"v\":1,\"extreme\":[")
-        var i = 0
-        while (sb.length < 1_200_000) {
-            sb.append("\"item_${i}_${(i * 31337).toString(16)}_${(i * 7919).toString(36)}\",")
-            i++
-        }
-        sb.append("\"end\"]}")
-        val largeJson = sb.toString()
-
-        // Compress manually to check size
-        val rawBytes = largeJson.toByteArray(StandardCharsets.UTF_8)
-        val bos = ByteArrayOutputStream()
-        GZIPOutputStream(bos).use { it.write(rawBytes) }
-        val compressed = bos.toByteArray()
-
-        if (compressed.size > PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES) {
-            val dto = PageDescriptorDto.pack(largeJson, baseVersion = 1)
-            assertTrue(dto.contractVersion and PageDescriptorDto.FLAG_PFD_STREAM != 0)
-            assertEquals(1, dto.baseVersion)
-            // Either pfd or streamSupplier is set (depending on test environment)
-            assertTrue(dto.pfd != null || dto.streamSupplier != null)
-            assertEquals(largeJson, dto.json)
+    fun `600 KiB 650 KiB 1 MiB and 4 MiB pages survive compressed transport`() {
+        for (size in listOf(600 * 1024, 650 * 1024, 1024 * 1024, 4 * 1024 * 1024)) {
+            val value = pageOfSize(size)
+            PageDescriptorDto.pack(value, 2).use { dto ->
+                assertEquals(2 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, dto.contractVersion)
+                assertTrue(dto.compressedBytes!!.size <= PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES)
+                assertEquals(value, dto.json)
+                assertNull(dto.decodeFailure)
+                assertEquals(value, dto.json)
+            }
         }
     }
 
     @Test
-    fun `backward compatibility - legacy contractVersion with no flags resolves raw json`() {
-        val legacyJson = "{\"v\":1,\"title\":\"Legacy\"}"
-        val legacyDto = PageDescriptorDto(contractVersion = 1, rawJson = legacyJson)
-
-        assertEquals(1, legacyDto.contractVersion)
-        assertEquals(1, legacyDto.baseVersion)
-        assertEquals(legacyJson, legacyDto.json)
-        assertEquals(0, legacyDto.describeContents())
-    }
-
-    @Test
-    fun `transparent resolution of Deflate compressed payload`() {
-        val testJson = "{\"v\":1,\"title\":\"Deflate Stream Test\"}"
-        val rawBytes = testJson.toByteArray(StandardCharsets.UTF_8)
-        val deflater = Deflater(Deflater.BEST_SPEED, false)
-        val defBos = ByteArrayOutputStream()
-        DeflaterOutputStream(defBos, deflater).use { it.write(rawBytes) }
-        deflater.end()
-
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_COMPRESSED_DEFLATE,
-            compressedBytes = defBos.toByteArray(),
-        )
-
-        assertEquals(1, dto.baseVersion)
-        assertEquals(testJson, dto.json)
-    }
-
-    @Test
-    fun `transparent resolution of PFD stream payload via streamSupplier`() {
-        val testJson = "{\"v\":1,\"title\":\"Streamed PFD Test\"}"
-        val rawBytes = testJson.toByteArray(StandardCharsets.UTF_8)
-
-        val dto = PageDescriptorDto(
-            contractVersion = 3 or PageDescriptorDto.FLAG_PFD_STREAM,
-            rawJson = null,
-            compressedBytes = null,
-            pfd = null,
-            streamSupplier = { ByteArrayInputStream(rawBytes) },
-        )
-
-        assertEquals(3, dto.baseVersion)
-        assertEquals(testJson, dto.json)
-    }
-
-    @Test
-    fun `transparent resolution of compressed PFD stream payload via streamSupplier`() {
-        val testJson = "{\"v\":1,\"title\":\"Compressed Streamed PFD Test\"}"
-        val rawBytes = testJson.toByteArray(StandardCharsets.UTF_8)
-        val bos = ByteArrayOutputStream()
-        GZIPOutputStream(bos).use { it.write(rawBytes) }
-
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_PFD_STREAM or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
-            rawJson = null,
-            compressedBytes = null,
-            pfd = null,
-            streamSupplier = { ByteArrayInputStream(bos.toByteArray()) },
-        )
-
-        assertEquals(1, dto.baseVersion)
-        assertEquals(testJson, dto.json)
-    }
-
-    @Test
-    fun `component destructuring and equals contract`() {
-        val json = "{\"v\":1,\"title\":\"Album\"}"
-        val dto1 = PageDescriptorDto.pack(json, baseVersion = 1)
-        val dto2 = PageDescriptorDto.pack(json, baseVersion = 1)
-        val dto3 = PageDescriptorDto.pack(json, baseVersion = 2)
-
-        val (version, resolvedJson) = dto1
-        assertEquals(1, version)
-        assertEquals(json, resolvedJson)
-
-        assertEquals(dto1, dto2)
-        assertEquals(dto1.hashCode(), dto2.hashCode())
-        assertNotEquals(dto1, dto3)
-    }
-
-    @Test
-    fun `describeContents returns CONTENTS_FILE_DESCRIPTOR only when pfd is present`() {
-        val dtoNoPfd = PageDescriptorDto.pack("{}", baseVersion = 1)
-        assertEquals(0, dtoNoPfd.describeContents())
-
-        val dummyPipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
-        if (dummyPipe != null) {
-            val dtoWithPfd = PageDescriptorDto(
-                contractVersion = 1 or PageDescriptorDto.FLAG_PFD_STREAM,
-                pfd = dummyPipe[0],
-            )
-            assertEquals(Parcelable.CONTENTS_FILE_DESCRIPTOR, dtoWithPfd.describeContents())
-            dummyPipe[0].close()
-            dummyPipe[1].close()
+    fun `incompressible page always selects deferred real PFD transport`() {
+        val value = randomPage(1024 * 1024)
+        PageDescriptorDto.pack(value).use { dto ->
+            assertEquals(1 or PageDescriptorDto.FLAG_PFD_STREAM, dto.contractVersion)
+            assertNull(dto.pfd)
+            assertNotNull(dto.streamSupplier)
+            assertEquals(Parcelable.CONTENTS_FILE_DESCRIPTOR, dto.describeContents())
+            assertEquals(value, dto.json)
         }
     }
 
     @Test
-    fun `CREATOR newArray returns array of requested size`() {
-        val array = PageDescriptorDto.CREATOR.newArray(5)
-        assertEquals(5, array.size)
-        assertNull(array[0])
+    fun `gzip and deflate accept exact decoded limit and reject one byte over`() {
+        for (codec in listOf(PageDescriptorDto.FLAG_COMPRESSED_GZIP, PageDescriptorDto.FLAG_COMPRESSED_DEFLATE)) {
+            for (extra in listOf(0, 1)) {
+                val bytes = compress("a".repeat(PageDescriptorDto.MAX_JSON_BYTES + extra).toByteArray(UTF_8), codec)
+                assertTrue(bytes.size < PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES)
+                PageDescriptorDto(1 or codec, compressedBytes = bytes).use { dto ->
+                    if (extra == 0) {
+                        assertEquals(PageDescriptorDto.MAX_JSON_BYTES, dto.json.length)
+                        assertNull(dto.decodeFailure)
+                    } else {
+                        assertEquals("", dto.json)
+                        assertEquals("decoded-size", dto.decodeFailure)
+                        assertEquals("", dto.json)
+                    }
+                }
+            }
+        }
     }
 
     @Test
-    fun `writeToParcel and createFromParcel roundtrip for Tier 1 inline string`() {
-        val testJson = "{\"v\":1,\"title\":\"Tier 1\"}"
-        val dto = PageDescriptorDto.pack(testJson, baseVersion = 1)
-        assertEquals(1, dto.contractVersion)
-
-        val parcel = io.mockk.mockk<Parcel>(relaxed = true)
-        dto.writeToParcel(parcel, 0)
-        io.mockk.verify { parcel.writeInt(1) }
-        io.mockk.verify { parcel.writeString(testJson) }
-
-        // Now test reading back via CREATOR
-        val readParcel = io.mockk.mockk<Parcel>()
-        io.mockk.every { readParcel.readInt() } returns 1
-        io.mockk.every { readParcel.readString() } returns testJson
-
-        val restoredDto = PageDescriptorDto.CREATOR.createFromParcel(readParcel)
-        assertEquals(1, restoredDto.contractVersion)
-        assertEquals(1, restoredDto.baseVersion)
-        assertEquals(testJson, restoredDto.json)
-    }
-
-    @Test
-    fun `writeToParcel and createFromParcel roundtrip for Tier 2 compressed GZIP`() {
-        val mediumJson = "{\"v\":1,\"items\":[" + (1..5000).joinToString(",") { "{\"id\":$it,\"title\":\"Track title number $it\",\"artist\":\"Artist Name\"}" } + "]}"
-        val dto = PageDescriptorDto.pack(mediumJson, baseVersion = 1)
-        assertTrue(dto.contractVersion and PageDescriptorDto.FLAG_COMPRESSED_GZIP != 0)
-
-        val parcel = io.mockk.mockk<Parcel>(relaxed = true)
-        dto.writeToParcel(parcel, 0)
-        io.mockk.verify { parcel.writeInt(dto.contractVersion) }
-        io.mockk.verify { parcel.writeByteArray(dto.compressedBytes) }
-
-        // Test reading back via CREATOR
-        val readParcel = io.mockk.mockk<Parcel>()
-        io.mockk.every { readParcel.readInt() } returns dto.contractVersion
-        io.mockk.every { readParcel.createByteArray() } returns dto.compressedBytes
-
-        val restoredDto = PageDescriptorDto.CREATOR.createFromParcel(readParcel)
-        assertEquals(dto.contractVersion, restoredDto.contractVersion)
-        assertEquals(1, restoredDto.baseVersion)
-        assertEquals(mediumJson, restoredDto.json)
-    }
-
-    @Test
-    fun `writeToParcel and createFromParcel roundtrip for Tier 3 PFD stream`() {
-        val mockPfd = io.mockk.mockk<ParcelFileDescriptor>()
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_PFD_STREAM,
-            pfd = mockPfd,
-        )
-
-        val parcel = io.mockk.mockk<Parcel>(relaxed = true)
-        dto.writeToParcel(parcel, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
-        io.mockk.verify { parcel.writeInt(dto.contractVersion) }
-        io.mockk.verify { parcel.writeParcelable(mockPfd, Parcelable.PARCELABLE_WRITE_RETURN_VALUE) }
-
-        // Test reading back via CREATOR
-        val readParcel = io.mockk.mockk<Parcel>()
-        io.mockk.every { readParcel.readInt() } returns (1 or PageDescriptorDto.FLAG_PFD_STREAM)
-        io.mockk.every {
-            readParcel.readParcelable<ParcelFileDescriptor>(any(), any())
-        } returns mockPfd
-        io.mockk.every {
-            @Suppress("DEPRECATION")
-            readParcel.readParcelable<ParcelFileDescriptor>(any())
-        } returns mockPfd
-
-        val restoredDto = PageDescriptorDto.CREATOR.createFromParcel(readParcel)
-        assertEquals(1 or PageDescriptorDto.FLAG_PFD_STREAM, restoredDto.contractVersion)
-        assertEquals(1, restoredDto.baseVersion)
-        assertEquals(mockPfd, restoredDto.pfd)
-        assertEquals(Parcelable.CONTENTS_FILE_DESCRIPTOR, restoredDto.describeContents())
-    }
-
-    @Test
-    fun `backward compatibility - CREATOR reads raw string when contractVersion has no flags`() {
-        val readParcel = io.mockk.mockk<Parcel>()
-        io.mockk.every { readParcel.readInt() } returns 1
-        io.mockk.every { readParcel.readString() } returns "{\"v\":1,\"msg\":\"legacy\"}"
-
-        val restoredDto = PageDescriptorDto.CREATOR.createFromParcel(readParcel)
-        assertEquals(1, restoredDto.contractVersion)
-        assertEquals(1, restoredDto.baseVersion)
-        assertEquals("{\"v\":1,\"msg\":\"legacy\"}", restoredDto.json)
-    }
-
-    @Test
-    fun `corrupt GZIP bytes gracefully fall back to empty string without throwing`() {
-        val corruptBytes = byteArrayOf(0x12, 0x34, 0x56, 0x78)
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
-            compressedBytes = corruptBytes,
-        )
+    fun `concatenated gzip members share the same decoded budget`() {
+        val member = compress(ByteArray(3 * 1024 * 1024) { 65 })
+        val dto = PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, compressedBytes = member + member)
         assertEquals("", dto.json)
-        // Subsequent read returns cached empty string safely
-        assertEquals("", dto.json)
+        assertEquals("decoded-size", dto.decodeFailure)
     }
 
     @Test
-    fun `truncated GZIP bytes gracefully fall back to empty string without throwing`() {
-        val validJson = "{\"title\":\"Long Title to Compress\"}"
-        val bos = ByteArrayOutputStream()
-        GZIPOutputStream(bos).use { it.write(validJson.toByteArray(StandardCharsets.UTF_8)) }
-        val fullGzip = bos.toByteArray()
-        // Truncate halfway
-        val truncatedGzip = fullGzip.copyOf(fullGzip.size / 2)
-
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
-            compressedBytes = truncatedGzip,
-        )
-        assertEquals("", dto.json)
+    fun `large raw gzip and deflate stream sources round trip and close`() {
+        val value = pageOfSize(4 * 1024 * 1024)
+        for (codec in listOf(0, PageDescriptorDto.FLAG_COMPRESSED_GZIP, PageDescriptorDto.FLAG_COMPRESSED_DEFLATE)) {
+            var closed = false
+            val bytes = if (codec == 0) value.toByteArray(UTF_8) else compress(value.toByteArray(UTF_8), codec)
+            val dto = PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM or codec, streamSupplier = {
+                object : ByteArrayInputStream(bytes) {
+                    override fun close() { closed = true }
+                }
+            })
+            dto.use { assertEquals(value, it.json) }
+            assertTrue(closed)
+        }
     }
 
     @Test
-    fun `corrupt Deflate bytes gracefully fall back to empty string without throwing`() {
-        val corruptBytes = byteArrayOf(0x78, 0x01, 0x00, 0x00) // corrupt zlib stream
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_COMPRESSED_DEFLATE,
-            compressedBytes = corruptBytes,
-        )
+    fun `raw stream rejects one byte beyond limit without reading the rest`() {
+        var consumed = 0
+        var closed = false
+        val dto = PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM, streamSupplier = {
+            object : InputStream() {
+                override fun read(): Int = error("bulk reads required")
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    bytes.fill(65, offset, offset + length)
+                    consumed += length
+                    return length
+                }
+                override fun close() { closed = true }
+            }
+        })
         assertEquals("", dto.json)
+        assertEquals("stream-size", dto.decodeFailure)
+        assertEquals(PageDescriptorDto.MAX_STREAM_BYTES + 1, consumed)
+        assertTrue(closed)
     }
 
     @Test
-    fun `missing compressedBytes with compression flag gracefully falls back to empty string`() {
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
-            compressedBytes = null,
-        )
+    fun `zero progress stream fails instead of spinning forever`() {
+        val dto = PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM, streamSupplier = {
+            object : InputStream() {
+                override fun read(): Int = 0
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = 0
+            }
+        })
         assertEquals("", dto.json)
+        assertEquals("no-progress", dto.decodeFailure)
     }
 
     @Test
-    fun `missing streamSupplier and PFD with PFD flag gracefully falls back to empty string`() {
-        val dto = PageDescriptorDto(
-            contractVersion = 1 or PageDescriptorDto.FLAG_PFD_STREAM,
-            pfd = null,
-        )
-        assertEquals("", dto.json)
+    fun `closing descriptor releases active read before EOF`() {
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val dto = PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM, streamSupplier = {
+            object : InputStream() {
+                override fun read(): Int = error("bulk reads required")
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    entered.countDown()
+                    check(released.await(2, TimeUnit.SECONDS))
+                    throw IOException("closed")
+                }
+                override fun close() { released.countDown() }
+            }
+        })
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val result = worker.submit<String> { dto.json }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            dto.close()
+            assertEquals("", result.get(2, TimeUnit.SECONDS))
+            assertNotNull(dto.decodeFailure)
+        } finally {
+            dto.close()
+            worker.shutdownNow()
+        }
     }
 
     @Test
-    fun `toLegacy strips transport flags and writes raw json string to parcel`() {
-        val largeJson = "{\"v\":1,\"items\":[" + (1..3000).joinToString(",") { "{\"id\":$it,\"title\":\"Long Track Title Number $it\",\"performer\":\"Artist Name\",\"album\":\"Sample Album Title\"}" } + "]}"
-        val rawBytes = largeJson.toByteArray(StandardCharsets.UTF_8)
-        assertTrue(rawBytes.size > PageDescriptorDto.INLINE_THRESHOLD_BYTES)
-        val packed = PageDescriptorDto.pack(largeJson, baseVersion = 1)
-        assertTrue(packed.contractVersion and PageDescriptorDto.FLAG_COMPRESSED_GZIP != 0)
+    fun `corrupt truncated CRC-invalid gzip and corrupt deflate stay crash safe and observable`() {
+        val gzip = compress("{\"title\":\"Test\"}".toByteArray(UTF_8))
+        val badCrc = gzip.copyOf().apply { this[size - 8] = (this[size - 8].toInt() xor 1).toByte() }
+        for ((codec, bytes) in listOf(
+            PageDescriptorDto.FLAG_COMPRESSED_GZIP to byteArrayOf(0x12, 0x34, 0x56),
+            PageDescriptorDto.FLAG_COMPRESSED_GZIP to gzip.copyOf(gzip.size / 2),
+            PageDescriptorDto.FLAG_COMPRESSED_GZIP to badCrc,
+            PageDescriptorDto.FLAG_COMPRESSED_DEFLATE to byteArrayOf(0x78, 0x01, 0, 0),
+        )) {
+            val dto = PageDescriptorDto(1 or codec, compressedBytes = bytes)
+            assertEquals("", dto.json)
+            assertEquals("corrupt-or-io", dto.decodeFailure)
+            assertEquals("", dto.json)
+        }
+    }
 
+    @Test
+    fun `invalid UTF8 and oversize compressed blobs are rejected`() {
+        val invalid = PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
+            compressedBytes = compress(byteArrayOf(0xc3.toByte(), 0x28)))
+        assertEquals("", invalid.json)
+        assertEquals("corrupt-or-io", invalid.decodeFailure)
+        val large = PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP,
+            compressedBytes = ByteArray(PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES + 1))
+        assertEquals("", large.json)
+        assertEquals("compressed-size", large.decodeFailure)
+    }
+
+    @Test
+    fun `missing payload conflicting flags and unknown flags are rejected`() {
+        for (version in listOf(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, 1 or PageDescriptorDto.FLAG_PFD_STREAM,
+            1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP or PageDescriptorDto.FLAG_COMPRESSED_DEFLATE, 1 or (1 shl 20))) {
+            val dto = PageDescriptorDto(version)
+            assertEquals("", dto.json)
+            assertNotNull(dto.decodeFailure)
+        }
+    }
+
+    @Test
+    fun `raw and packed factories reject oversized UTF8 before allocating payload bytes`() {
+        val oversized = "界".repeat(PageDescriptorDto.MAX_JSON_BYTES / 3 + 1)
+        assertThrows(IllegalArgumentException::class.java) { PageDescriptorDto.pack(oversized) }
+        assertThrows(IllegalArgumentException::class.java) { PageDescriptorDto.raw(oversized) }
+        assertThrows(IllegalArgumentException::class.java) { PageDescriptorDto.pack("x".repeat(PageDescriptorDto.MAX_JSON_BYTES + 1)) }
+        assertEquals(1, PageDescriptorDto.raw("{}", 0x1201).contractVersion)
+        assertEquals(1, PageDescriptorDto.pack("{}", 0x1201).contractVersion)
+    }
+
+    @Test
+    fun `legacy conversion strips flags for small pages and rejects oversize Binder replies`() {
+        val value = "{\"title\":\"Legacy\"}"
+        val packed = PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, compressedBytes = compress(value.toByteArray(UTF_8)))
         val legacy = packed.toLegacy()
         assertEquals(1, legacy.contractVersion)
-        assertEquals(1, legacy.baseVersion)
-        assertEquals(largeJson, legacy.json)
-        assertNotNull(legacy.rawJson)
-
-        val parcel = io.mockk.mockk<Parcel>(relaxed = true)
+        assertEquals(value, legacy.rawJson)
+        val parcel = mockk<Parcel>(relaxed = true)
         legacy.writeToParcel(parcel, 0)
-        io.mockk.verify { parcel.writeInt(1) }
-        io.mockk.verify { parcel.writeString(largeJson) }
-        io.mockk.verify(exactly = 0) { parcel.writeByteArray(any()) }
-        io.mockk.verify(exactly = 0) { parcel.writeParcelable(any(), any()) }
+        verify { parcel.writeInt(1); parcel.writeString(value) }
+        verify(exactly = 0) { parcel.writeByteArray(any()) }
+        assertThrows(IllegalArgumentException::class.java) { PageDescriptorDto.pack(pageOfSize(600 * 1024)).toLegacy() }
+        assertThrows(IllegalArgumentException::class.java) { PageDescriptorDto.raw("x".repeat(40 * 1024)).writeToParcel(parcel, 0) }
     }
 
     @Test
-    fun `toLegacy returns self if already uncompressed legacy format`() {
-        val rawDto = PageDescriptorDto.raw("{\"route\":\"home\"}", baseVersion = 1)
-        val legacy = rawDto.toLegacy()
-        org.junit.jupiter.api.Assertions.assertSame(rawDto, legacy)
-    }
-    @Test
-    fun `legacy 1_3_1 CREATOR successfully reads toLegacy output`() {
-        val largeJson = "{\"v\":1,\"items\":[" + (1..3000).joinToString(",") { "{\"id\":$it,\"title\":\"Long Track Title Number $it\",\"performer\":\"Artist Name\",\"album\":\"Sample Album Title\"}" } + "]}"
-        val packed = PageDescriptorDto.pack(largeJson, baseVersion = 1)
-        val legacy = packed.toLegacy()
-
-        val parcel = io.mockk.mockk<Parcel>()
-        io.mockk.every { parcel.readInt() } returns legacy.contractVersion
-        io.mockk.every { parcel.readString() } returns legacy.rawJson
-
-        // Simulate legacy host 1.3.1 Parcelable.Creator:
-        // Reads contractVersion (int) then rawJson (String) unconditionally
-        val legacyVersion = parcel.readInt()
-        val legacyRawJson = parcel.readString().orEmpty()
-        val hostDto = PageDescriptorDto(contractVersion = legacyVersion, rawJson = legacyRawJson)
-
-        assertEquals(1, hostDto.contractVersion)
-        assertEquals(largeJson, hostDto.json)
+    fun `creator checks raw and compressed lengths before reading allocated contents`() {
+        val value = "{\"title\":\"Inline\"}"
+        val raw = parcelFor(1, value.length).apply { every { readString() } returns value }
+        assertEquals(value, PageDescriptorDto.CREATOR.createFromParcel(raw).json)
+        val bytes = compress(pageOfSize(600 * 1024).toByteArray(UTF_8))
+        val compressed = parcelFor(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, bytes.size).apply {
+            every { createByteArray() } returns bytes
+        }
+        assertEquals(600 * 1024, PageDescriptorDto.CREATOR.createFromParcel(compressed).json.length)
+        val oversized = parcelFor(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, Int.MAX_VALUE)
+        assertThrows(BadParcelableException::class.java) { PageDescriptorDto.CREATOR.createFromParcel(oversized) }
+        verify(exactly = 0) { oversized.createByteArray() }
+        val negative = parcelFor(1, -1)
+        assertThrows(BadParcelableException::class.java) { PageDescriptorDto.CREATOR.createFromParcel(negative) }
+        verify(exactly = 0) { negative.readString() }
     }
 
     @Test
-    fun `raw factory creates uncompressed descriptor with masked version`() {
-        val json = "{\"test\":true}"
-        val dto = PageDescriptorDto.raw(json, baseVersion = 0x1201)
-        assertEquals(1, dto.contractVersion)
-        assertEquals(1, dto.baseVersion)
-        assertEquals(json, dto.rawJson)
-        assertEquals(json, dto.json)
+    fun `creator rejects arbitrary Parcelable class before invoking a creator`() {
+        val parcel = parcelFor(1 or PageDescriptorDto.FLAG_PFD_STREAM, 10).apply {
+            every { readString() } returns "not.a.Pfd"
+        }
+        assertThrows(BadParcelableException::class.java) { PageDescriptorDto.CREATOR.createFromParcel(parcel) }
+        assertEquals(5, PageDescriptorDto.CREATOR.newArray(5).size)
+        assertNull(PageDescriptorDto.CREATOR.newArray(1)[0])
+    }
+
+    @Test
+    fun `PFD parcel write preserves return-value ownership flags`() {
+        val pfd = mockk<ParcelFileDescriptor>(relaxed = true)
+        PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM, pfd = pfd).use { dto ->
+            val parcel = mockk<Parcel>(relaxed = true)
+            dto.writeToParcel(parcel, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+            verify { parcel.writeParcelable(pfd, Parcelable.PARCELABLE_WRITE_RETURN_VALUE) }
+        }
+        verify { pfd.close() }
+    }
+
+    @Test
+    fun `compressed Binder budget is enforced on both sides of its exact boundary`() {
+        val parcel = mockk<Parcel>(relaxed = true)
+        val bytes = ByteArray(PageDescriptorDto.COMPRESSION_THRESHOLD_BYTES)
+        PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, compressedBytes = bytes).writeToParcel(parcel, 0)
+        verify { parcel.writeByteArray(bytes) }
+        val oversized = PageDescriptorDto(1 or PageDescriptorDto.FLAG_COMPRESSED_GZIP, compressedBytes = bytes + byteArrayOf(0))
+        assertThrows(IllegalArgumentException::class.java) { oversized.writeToParcel(parcel, 0) }
+    }
+
+    @Test
+    fun `only two page decodes may allocate or wait on peers concurrently`() {
+        val entered = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val descriptors = List(2) {
+            PageDescriptorDto(1 or PageDescriptorDto.FLAG_PFD_STREAM, streamSupplier = {
+                object : InputStream() {
+                    override fun read(): Int = error("bulk reads required")
+                    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                        entered.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        return -1
+                    }
+                    override fun close() { release.countDown() }
+                }
+            })
+        }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val reads = descriptors.map { dto -> executor.submit<String> { dto.json } }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val rejected = PageDescriptorDto.pack("{}")
+            assertEquals("", rejected.json)
+            assertEquals("busy", rejected.decodeFailure)
+            descriptors.forEach { it.close() }
+            reads.forEach { assertEquals("", it.get(5, TimeUnit.SECONDS)) }
+            assertEquals("{}", PageDescriptorDto.pack("{}").json)
+        } finally {
+            descriptors.forEach { it.close() }
+            executor.shutdownNow()
+        }
+    }
+
+    private fun parcelFor(version: Int, length: Int): Parcel = mockk<Parcel>(relaxed = true).apply {
+        every { readInt() } returnsMany listOf(version, length)
+        every { dataPosition() } returns 4
+        every { dataAvail() } returns Int.MAX_VALUE
+    }
+
+    private fun pageOfSize(size: Int): String {
+        val prefix = "{\"v\":1,\"title\":\"Page\",\"padding\":\""
+        return prefix + "x".repeat(size - prefix.length - 2) + "\"}"
+    }
+
+    private fun randomPage(size: Int): String {
+        val random = Random(991)
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        return "{\"padding\":\"" + buildString(size) { repeat(size) { append(alphabet[random.nextInt(alphabet.length)]) } } + "\"}"
+    }
+
+    private fun compress(bytes: ByteArray, codec: Int = PageDescriptorDto.FLAG_COMPRESSED_GZIP): ByteArray {
+        val output = ByteArrayOutputStream()
+        if (codec == PageDescriptorDto.FLAG_COMPRESSED_GZIP) GZIPOutputStream(output).use { it.write(bytes) }
+        else DeflaterOutputStream(output).use { it.write(bytes) }
+        return output.toByteArray()
     }
 }

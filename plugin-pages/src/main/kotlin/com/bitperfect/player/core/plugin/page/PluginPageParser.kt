@@ -4,11 +4,10 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 object PluginPageLimits {
-    // Was 256 KiB; a user-owned playlist with ~250+ tracks (each item carries a full PluginTrack
-    // plus 3 menu entries) already crossed that with realistic content. 512 KiB stays well under
-    // Binder's ~1 MiB transaction limit and pairs with MAX_ITEMS_PER_SECTION (500).
-    const val MAX_JSON_BYTES = 512 * 1024
+    const val MAX_JSON_BYTES = 4 * 1024 * 1024
     const val MAX_DEPTH = 12
+    const val MAX_JSON_CONTAINERS = 50_000
+    const val MAX_JSON_TOKENS = 250_000
     const val MAX_SECTIONS = 40
     const val MAX_ITEMS_PER_SECTION = 500
     const val MAX_TRACKS_PER_ACTION = 500
@@ -21,6 +20,7 @@ object PluginPageLimits {
     const val MAX_CHOOSE = 40
     const val MAX_HERO_ACTIONS = 3
     const val MAX_QUICK_PLAY = 27
+    const val MAX_ULTRAPLAY = 50
 }
 
 sealed interface PluginPageParseResult {
@@ -34,25 +34,45 @@ private val pageJson = Json { ignoreUnknownKeys = true; isLenient = false }
 object PluginPageParser {
 
     fun parse(json: String): PluginPageParseResult {
-        val byteSize = json.encodeToByteArray().size
-        if (byteSize > PluginPageLimits.MAX_JSON_BYTES) return PluginPageParseResult.Error("size")
-        if (bracketDepth(json) > PluginPageLimits.MAX_DEPTH) return PluginPageParseResult.Error("depth")
+        if (exceedsUtf8Limit(json)) return PluginPageParseResult.Error("size")
+        structuralFailure(json)?.let { return PluginPageParseResult.Error(it) }
 
         val page = try {
             pageJson.decodeFromString(PluginPage.serializer(), json)
         } catch (e: SerializationException) {
-            return PluginPageParseResult.Error("malformed: ${e.message}")
+            return PluginPageParseResult.Error("malformed")
         } catch (e: IllegalArgumentException) {
-            return PluginPageParseResult.Error("malformed: ${e.message}")
+            return PluginPageParseResult.Error("malformed")
         }
 
         return PluginPageParseResult.Ok(sanitize(page))
     }
 
-    // Cheap depth pre-scan: counts nested {/[ ignoring chars inside JSON strings.
-    private fun bracketDepth(raw: String): Int {
+    private fun exceedsUtf8Limit(raw: String): Boolean {
+        if (raw.length > PluginPageLimits.MAX_JSON_BYTES) return true
+        var bytes = 0
+        var index = 0
+        while (index < raw.length) {
+            val c = raw[index++]
+            bytes += when {
+                c < '\u0080' -> 1
+                c < '\u0800' -> 2
+                c.isHighSurrogate() && index < raw.length && raw[index].isLowSurrogate() -> {
+                    index++
+                    4
+                }
+                c.isSurrogate() -> 1
+                else -> 3
+            }
+            if (bytes > PluginPageLimits.MAX_JSON_BYTES) return true
+        }
+        return false
+    }
+
+    private fun structuralFailure(raw: String): String? {
         var depth = 0
-        var maxDepth = 0
+        var containers = 0
+        var tokens = 0
         var inString = false
         var escaped = false
         for (c in raw) {
@@ -65,22 +85,33 @@ object PluginPageParser {
                 continue
             }
             when (c) {
-                '"' -> inString = true
+                '"' -> {
+                    inString = true
+                    tokens++
+                }
                 '{', '[' -> {
                     depth++
-                    if (depth > maxDepth) maxDepth = depth
+                    containers++
+                    tokens++
+                    if (depth > PluginPageLimits.MAX_DEPTH) return "depth"
                 }
-                '}', ']' -> depth--
+                ',', ':' -> tokens++
+                '}', ']' -> {
+                    depth--
+                    if (depth < 0) return "malformed"
+                }
+            }
+            if (containers > PluginPageLimits.MAX_JSON_CONTAINERS || tokens > PluginPageLimits.MAX_JSON_TOKENS) {
+                return "complexity"
             }
         }
-        return maxDepth
+        return null
     }
 
     private fun sanitize(page: PluginPage): PluginPage = page.copy(
         title = page.title.truncate(),
         subtitle = page.subtitle?.truncate(),
         search = page.search?.sanitize(),
-        // Compose lazy keys must be unique; a repeated plugin id crashed the UI in 1.4.0.
         sections = page.sections.distinctBy { it.id }.take(PluginPageLimits.MAX_SECTIONS)
             .filter { it.kind in KNOWN_SECTION_KINDS }
             .map { it.sanitize() },
@@ -122,7 +153,11 @@ object PluginPageParser {
     )
 
     private fun PluginSection.sanitize(): PluginSection {
-        val itemCap = if (kind == "QUICK_PLAY") PluginPageLimits.MAX_QUICK_PLAY else PluginPageLimits.MAX_ITEMS_PER_SECTION
+        val itemCap = when (kind) {
+            "QUICK_PLAY" -> PluginPageLimits.MAX_QUICK_PLAY
+            "ULTRAPLAY" -> PluginPageLimits.MAX_ULTRAPLAY
+            else -> PluginPageLimits.MAX_ITEMS_PER_SECTION
+        }
         return copy(
             header = header?.sanitize(),
             items = items.distinctBy { it.id }.take(itemCap).map { it.sanitize(longText = kind == "TEXT") },
@@ -181,7 +216,7 @@ object PluginPageParser {
 
     private fun String.truncate(limit: Int = PluginPageLimits.MAX_TEXT): String = PluginPageSanitizer.truncate(this, limit)
 
-    private val KNOWN_SECTION_KINDS = setOf("LIST", "GRID", "SHELF", "CHIPS", "RADIO", "TEXT", "BUTTONS", "QUICK_PLAY", "HERO_CAROUSEL", "SWITCH", "KEY_VALUE", "SLIDER")
+    private val KNOWN_SECTION_KINDS = setOf("LIST", "GRID", "SHELF", "CHIPS", "RADIO", "TEXT", "BUTTONS", "QUICK_PLAY", "ULTRAPLAY", "HERO_CAROUSEL", "SWITCH", "KEY_VALUE", "SLIDER")
     private val KNOWN_LAYOUTS = setOf("ROOT", "DETAIL")
     private val KNOWN_CONTENT_TYPES = setOf("TRACK", "ALBUM", "ARTIST", "PLAYLIST")
     private val STRICT_RGB_HEX = Regex("#[0-9A-Fa-f]{6}")
@@ -206,19 +241,28 @@ internal object PluginPageSanitizer {
     fun sanitizeAction(action: PluginAction): PluginAction? {
         if (action.type !in KNOWN_ACTION_TYPES) return null
         if (action.routeId != null && !PLUGIN_ROUTE_ID.matches(action.routeId)) return null
-        if (action.type == "openUrl" && (action.url == null || !isValidImageUrl(action.url))) return null
+        if (action.type == "openUrl" && (action.url == null || !isValidHttpsUrl(action.url))) return null
         if (action.type == "openActivity" && action.component.isNullOrBlank()) return null
         return action.copy(tracks = action.tracks?.take(PluginPageLimits.MAX_TRACKS_PER_ACTION)?.map(::sanitizeTrack))
     }
 
     fun sanitizeRole(role: String?): String? = role?.takeIf { it in KNOWN_ROLES }
 
-    fun isValidImageUrl(url: String): Boolean =
+    fun isValidHttpsUrl(url: String): Boolean =
         url.startsWith("https://") && url.length <= PluginPageLimits.MAX_URL
+
+    // Images also accept plugin-image://<pluginId>/<artworkId>, resolved by the host through the plugin.
+    fun isValidImageUrl(url: String): Boolean {
+        if (url.length > PluginPageLimits.MAX_URL) return false
+        if (url.startsWith("https://")) return true
+        val rest = url.removePrefix(PLUGIN_IMAGE_SCHEME)
+        return rest.length < url.length && rest.substringBefore('/').isNotEmpty() && rest.substringAfter('/', "").isNotEmpty()
+    }
 
     fun truncate(value: String, limit: Int = PluginPageLimits.MAX_TEXT): String =
         if (value.length > limit) value.take(limit) else value
 
+    private const val PLUGIN_IMAGE_SCHEME = "plugin-image://"
     private val PLUGIN_ROUTE_ID = Regex("[A-Za-z0-9._-]{1,64}")
     private val KNOWN_ACTION_TYPES = setOf("navigate", "play", "enqueue", "playNext", "dispatch", "openUrl", "openActivity")
     fun sanitizeFormatTier(tier: String?): String? = tier?.takeIf { it in KNOWN_FORMAT_TIERS }

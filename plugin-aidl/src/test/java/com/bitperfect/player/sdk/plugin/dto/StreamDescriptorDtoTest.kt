@@ -18,6 +18,16 @@ class StreamDescriptorDtoTest {
     }
 
     @Test
+    fun `openArtwork transaction id is 24th and earlier ids are unchanged`() {
+        val expected = mapOf("cancelRequest" to 23, "prepareNextStream" to 22, "openArtwork" to 24)
+        expected.forEach { (name, id) ->
+            val field = IBitperfectPluginV1.Stub::class.java.getDeclaredField("TRANSACTION_$name")
+            field.isAccessible = true
+            assertEquals(android.os.IBinder.FIRST_CALL_TRANSACTION + id, field.getInt(null), name)
+        }
+    }
+
+    @Test
     fun `StreamDescriptorDto parcel read with all 13 fields`() {
         val parcel = mockk<Parcel>(relaxed = true)
         every { parcel.readString() } returnsMany listOf(

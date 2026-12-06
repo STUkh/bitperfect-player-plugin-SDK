@@ -97,6 +97,7 @@ Authoritative Server-Driven UI (Pages API v1) specification for Bitperfect Playe
 | `CHIPS` | Category filter chips | Horizontal chip selector; active chip matches `selectedId`. Tapping dispatches action or navigates. |
 | `HERO_CAROUSEL` | Hero promotion carousel | Large full-width artwork carousel for featured promotions. |
 | `QUICK_PLAY` | 3×3 quick play grid | Grid widget for instantly playing top favorite playlists/stations (capped at 27 items). |
+| `ULTRAPLAY` | Cover-art random play | Same Ultraplay widget as the host Home screen. `items` is the cover pool (each with `image` + `action`, capped at 50, unique ids); the first 9 covers show on the grid. Tapping a cover runs the `action` of the item with that cover, else the first item's action. |
 | `RADIO` | Single-choice radio list | Radio list with radio buttons; selection dispatches action with selected item ID. |
 | `BUTTONS` | Action buttons list | Vertical rows with title, subtitle, optional icon, and navigation chevron. |
 | `SWITCH` | Boolean toggle row | Toggle switch based on `BpSwitch`. See 120 FPS Latency Shield. |
@@ -116,6 +117,7 @@ Authoritative Server-Driven UI (Pages API v1) specification for Bitperfect Playe
   },
   "items": [ ... ],
   "nextPageToken": "cursor_page_2",
+  "count": null,
   "selectedId": null,
   "compact": false,
   "loading": false,
@@ -244,15 +246,18 @@ Host enforces strict defensive boundaries. Descriptors exceeding limits are trun
 
 | Constraint | Limit | Effect When Exceeded |
 |---|---|---|
-| Max JSON payload (`MAX_JSON_BYTES`) | 512 KiB (524,288 bytes) | Entire page rejected with parse error. |
+| Max decoded UTF-8 JSON (`MAX_JSON_BYTES`) | 4 MiB (4,194,304 bytes) | Entire page rejected with parse error. Inline raw parcel: 64 KiB; compressed Binder: 128 KiB; PFD wire: 4 MiB; both compressed transports also enforce 4 MiB decoded. |
 | Max JSON nesting depth (`MAX_DEPTH`) | 12 levels | Parser rejects payload to prevent stack overflow. |
+| Object/array openings (`MAX_JSON_CONTAINERS`) | 50,000 | Rejected before deserialization. |
+| Lexical work units (`MAX_JSON_TOKENS`) | 250,000 | Object/array openings, string openings, commas and colons outside strings; rejected before deserialization. |
 | Max sections per page (`MAX_SECTIONS`) | 40 sections | Truncated to first 40 sections. |
 | Max items per section (`MAX_ITEMS_PER_SECTION`) | 500 items | Truncated to first 500 items. |
 | Max tracks per action (`MAX_TRACKS_PER_ACTION`) | 500 tracks | Truncated to first 500 tracks. |
 | Max quick play items (`MAX_QUICK_PLAY`) | 27 items | Truncated to first 27 items in `QUICK_PLAY` sections. |
+| Max ultraplay items (`MAX_ULTRAPLAY`) | 50 items | Truncated to first 50 items in `ULTRAPLAY` sections. |
 | Max text length (`MAX_TEXT`) | 200 characters | Truncated to 200 chars (titles, subtitles, meta). |
 | Max long text length (`MAX_TEXT_LONG`) | 4000 characters | Truncated to 4000 chars (for `TEXT` section items). |
-| Max URL length (`MAX_URL`) | 2048 characters | Dropped if over limit or non-HTTPS. |
+| Max URL length (`MAX_URL`) | 2048 characters | Dropped if over limit or non-HTTPS. Image URLs (`image.url`, `track.artworkUrl`) also accept `plugin-image://<pluginId>/<artworkId>`; `openUrl` stays HTTPS-only. |
 | Max context menu entries (`MAX_MENU`) | 12 entries | Truncated to first 12 entries. |
 | Max toolbar actions (`MAX_TOOLBAR`) | 4 actions | Truncated to first 4 buttons. |
 | Max tabs (`MAX_TABS`) | 8 tabs | Truncated to first 8 tabs. |

@@ -93,6 +93,42 @@ class PluginPageParserTest {
     }
 
     @Test
+    fun legitimateLargeCatalogsParseAcrossTheFormerTransportBoundary() {
+        for (size in listOf(600 * 1024, 1024 * 1024, 4 * 1024 * 1024)) {
+            val count = minOf(4000, size / 1024)
+            val sections = (0 until count).chunked(500).mapIndexed { index, ids ->
+                val items = ids.joinToString(",") { id ->
+                    """{"id":"$id","title":"Track $id","track":{"trackId":"$id","title":"Track $id","artist":"Artist","artworkUrl":"https://cover.example/${"a".repeat(300)}"}}"""
+                }
+                section(id = "s$index", items = items)
+            }.joinToString(",")
+            val prefix = """{"v":1,"title":"Catalog","sections":[$sections],"padding":""""
+            val json = prefix + "x".repeat(size - prefix.length - 2) + "\"}"
+            val result = assertIs<PluginPageParseResult.Ok>(PluginPageParser.parse(json))
+            assertEquals(count, result.page.sections.sumOf { it.items.size })
+            assertEquals(size, json.encodeToByteArray().size)
+        }
+    }
+
+    @Test
+    fun excessiveNodesAndLexicalWorkAreRejectedBeforeDeserialization() {
+        val arrays = List(PluginPageLimits.MAX_JSON_CONTAINERS) { "[]" }.joinToString(",")
+        assertEquals(PluginPageParseResult.Error("complexity"),
+            PluginPageParser.parse("""{"title":"T","extra":[$arrays]}"""))
+        val values = List(PluginPageLimits.MAX_JSON_TOKENS + 1) { "0" }.joinToString(",")
+        assertEquals(PluginPageParseResult.Error("complexity"),
+            PluginPageParser.parse("""{"title":"T","extra":[$values]}"""))
+        assertIs<PluginPageParseResult.Ok>(
+            PluginPageParser.parse("""{"title":"T","extra":"${"{[,:".repeat(100_000)}"}"""))
+    }
+
+    @Test
+    fun utf8SizeRatherThanCharacterCountDefinesTheDecodedLimit() {
+        val json = page(title = "界".repeat(PluginPageLimits.MAX_JSON_BYTES / 3 + 1))
+        assertEquals(PluginPageParseResult.Error("size"), PluginPageParser.parse(json))
+    }
+
+    @Test
     fun depthOverLimitIsError() {
         val deep = nestedArray(PluginPageLimits.MAX_DEPTH + 4)
         val result = PluginPageParser.parse(page(title = "T", extraTrailing = deep))
@@ -101,7 +137,6 @@ class PluginPageParserTest {
 
     @Test
     fun depthAtLimitParses() {
-        // outer object contributes depth 1, so a "pad" array nest of MAX_DEPTH - 1 stays at the cap.
         val atLimit = nestedArray(PluginPageLimits.MAX_DEPTH - 1)
         val result = PluginPageParser.parse(page(title = "T", extraTrailing = atLimit))
         assertIs<PluginPageParseResult.Ok>(result)
@@ -233,7 +268,6 @@ class PluginPageParserTest {
 
     @Test
     fun discNumberCoercedInItemAndTrack() {
-        // Valid discNumber
         val validJson = page(sections = section(items = """{ "id": "i", "title": "I", "discNumber": 2, "track": { "trackId": "t", "title": "T", "artist": "A", "discNumber": 3 } }"""))
         val validResult = PluginPageParser.parse(validJson)
         assertIs<PluginPageParseResult.Ok>(validResult)
@@ -241,7 +275,6 @@ class PluginPageParserTest {
         assertEquals(2, validItem.discNumber)
         assertEquals(3, validItem.track?.discNumber)
 
-        // Disc number < 1 coerced to 1
         val lowJson = page(sections = section(items = """{ "id": "i", "title": "I", "discNumber": 0, "track": { "trackId": "t", "title": "T", "artist": "A", "discNumber": -5 } }"""))
         val lowResult = PluginPageParser.parse(lowJson)
         assertIs<PluginPageParseResult.Ok>(lowResult)
@@ -249,7 +282,6 @@ class PluginPageParserTest {
         assertEquals(1, lowItem.discNumber)
         assertEquals(1, lowItem.track?.discNumber)
 
-        // Disc number > 99 coerced to 99
         val highJson = page(sections = section(items = """{ "id": "i", "title": "I", "discNumber": 150, "track": { "trackId": "t", "title": "T", "artist": "A", "discNumber": 100 } }"""))
         val highResult = PluginPageParser.parse(highJson)
         assertIs<PluginPageParseResult.Ok>(highResult)
@@ -302,7 +334,6 @@ class PluginPageParserTest {
         assertNull(sanitizedInvalid.step)
     }
 
-    // --- fixture builders ---
 
     private fun page(title: String = "T", sections: String = "", extraTrailing: String = ""): String =
         """{ "v": 1, "title": "$title", "sections": [ $sections ] $extraTrailing }"""

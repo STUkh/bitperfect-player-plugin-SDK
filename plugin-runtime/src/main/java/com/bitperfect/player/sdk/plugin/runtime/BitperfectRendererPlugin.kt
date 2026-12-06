@@ -204,6 +204,7 @@ abstract class BitperfectRendererPlugin : Service() {
         override fun setRendererVolume(rendererId: String?, volumeFraction: Float): Boolean =
             rendererId?.let { id -> executeSafeguarded(rendererControlTimeoutMs(), "setRendererVolume") { onSetRendererVolume(id, volumeFraction) } } ?: false
         override fun cancelRequest(requestId: String?) = Unit
+        override fun openArtwork(artworkId: String?): android.os.ParcelFileDescriptor? = null
         override fun stopRenderer(rendererId: String?) {
             rendererId?.let { id -> executeSafeguarded(rendererControlTimeoutMs(), "stopRenderer") { onStopRenderer(id) } }
         }

@@ -2,6 +2,7 @@ package com.bitperfect.player.sdk.plugin.runtime
 
 import android.app.Service
 import android.content.Intent
+import android.os.ParcelFileDescriptor
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
@@ -33,7 +34,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runInterruptible
 
-/** Base Service for SOURCE plugins: subclasses implement stream resolution and browsing. */
 abstract class BitperfectSourcePlugin : Service() {
 
     private val callbacks = PluginHostCallbackRegistry { onHostCallbackChanged(it) }
@@ -41,7 +41,6 @@ abstract class BitperfectSourcePlugin : Service() {
     protected val hostCallback: IPluginHostCallbackV1?
         get() = callbacks.callback
 
-    /** The host callback was registered or lost. Default does nothing. */
     open fun onHostCallbackChanged(connected: Boolean) = Unit
 
     abstract fun onResolveStream(track: TrackRefDto, maxBitDepth: Int, maxSampleRate: Int): StreamDescriptorDto?
@@ -58,23 +57,23 @@ abstract class BitperfectSourcePlugin : Service() {
 
     open fun onRenderPage(routeId: String, paramsJson: String?, pageToken: String?): PageDescriptorDto? = null
 
-    /** Cancellable variant; the host cancels it via cancelRequest. Defaults to [onRenderPage]. */
     open suspend fun onRenderPageSuspend(routeId: String, paramsJson: String?, pageToken: String?): PageDescriptorDto? =
         runInterruptible { onRenderPage(routeId, paramsJson, pageToken) }
 
-    /** Parsed variant: params without `_bp_*` keys. Defaults to [onRenderPageSuspend] with the raw JSON. */
     open suspend fun onRenderPageRequest(request: PageRequest): PageDescriptorDto? =
         onRenderPageSuspend(request.routeId, request.rawParamsJson, request.pageToken)
 
-    /** Parsed variant of [onDispatchActionSuspend]. */
     open suspend fun onDispatchActionRequest(request: ActionRequest): ActionResultDto? =
         onDispatchActionSuspend(request.actionId, request.rawParamsJson)
 
     open fun onDispatchAction(actionId: String, paramsJson: String?): ActionResultDto? = null
 
-    /** Cancellable variant of [onDispatchAction]. */
     open suspend fun onDispatchActionSuspend(actionId: String, paramsJson: String?): ActionResultDto? =
         runInterruptible { onDispatchAction(actionId, paramsJson) }
+
+    /** Bytes of the image behind `plugin-image://<this plugin>/<artworkId>`; the host closes the descriptor and reads at most 2 MiB. */
+    open fun openArtwork(artworkId: String): ParcelFileDescriptor? = null
+
     open fun onListRenderers(): List<RendererInfoDto> = emptyList()
     open fun onPlayOnRenderer(rendererId: String, track: TrackRefDto, hostMediaUrl: String): Boolean = false
     open fun onEnqueueNextOnRenderer(rendererId: String, track: TrackRefDto, hostMediaUrl: String): Boolean = false
@@ -89,12 +88,10 @@ abstract class BitperfectSourcePlugin : Service() {
     open fun apiVersion(): Int = PluginSdk.API_VERSION
     open fun capabilities(): Int = PluginSdk.CAPABILITY_SOURCE
 
-    /** Every deadline below reads from this policy; override it, not the individual getters. */
     open val callPolicy: PluginCallPolicy get() = PluginCallPolicy.Default
 
     open fun resolveTimeoutMs(): Long = callPolicy.resolveStreamMs
     open fun browseTimeoutMs(): Long = callPolicy.browseMs
-    // Contract-fixed (PluginCallLimits); internal so only tests in this module can shorten them.
     internal open fun renderPageTimeoutMs(): Long = callPolicy.renderPageMs
     internal open fun dispatchActionTimeoutMs(): Long = callPolicy.dispatchActionMs
     open fun rendererTimeoutMs(): Long = callPolicy.rendererMs
@@ -103,7 +100,6 @@ abstract class BitperfectSourcePlugin : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requests = PluginRequestRegistry(serviceScope)
 
-    /** The only runBlocking on a Binder thread; [requestId] makes the call cancellable via cancelRequest. */
     protected fun <T> runCancellable(requestId: String?, timeoutMs: Long, block: suspend () -> T?): T? =
         if (isDestroyed) null else requests.runCancellable(requestId, timeoutMs, block)
 
@@ -252,7 +248,7 @@ abstract class BitperfectSourcePlugin : Service() {
             return if (supportsTiered) {
                 val raw = descriptor.rawJson
                 if (raw != null && descriptor.contractVersion == descriptor.baseVersion &&
-                    raw.length > PageDescriptorDto.INLINE_THRESHOLD_BYTES
+                    !PageDescriptorDto.fitsInline(raw)
                 ) {
                     PageDescriptorDto.pack(raw, descriptor.baseVersion)
                 } else {
@@ -271,6 +267,8 @@ abstract class BitperfectSourcePlugin : Service() {
         override fun cancelRequest(requestId: String?) {
             requestId?.let(requests::cancel)
         }
+        override fun openArtwork(artworkId: String): ParcelFileDescriptor? =
+            executeSafeguarded(browseTimeoutMs(), "openArtwork") { this@BitperfectSourcePlugin.openArtwork(artworkId) }
         override fun openDspSession(offer: DspSessionOfferDto?): DspSessionDescriptorDto? = null
         override fun openReceiverSession(controller: com.bitperfect.player.sdk.plugin.IHostReceiverControllerV1?): com.bitperfect.player.sdk.plugin.IPluginReceiverSessionV1? =
             controller?.let { onOpenReceiverSession(it) }

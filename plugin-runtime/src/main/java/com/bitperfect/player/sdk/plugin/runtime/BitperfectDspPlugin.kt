@@ -39,7 +39,6 @@ abstract class BitperfectDspPlugin : Service() {
 
     abstract fun onOpenDspSession(offer: DspSessionOfferDto): DspSessionDescriptorDto?
 
-    // Stays below CANCEL_REQUEST: cancelRequest is a no-op here.
     open fun apiVersion(): Int = ApiLevel.RENDERER_DEFAULT
     open fun capabilities(): Int = PluginSdk.CAPABILITY_DSP
 
@@ -204,7 +203,7 @@ abstract class BitperfectDspPlugin : Service() {
             return if (supportsTiered) {
                 val raw = descriptor.rawJson
                 if (raw != null && descriptor.contractVersion == descriptor.baseVersion &&
-                    raw.length > PageDescriptorDto.INLINE_THRESHOLD_BYTES
+                    !PageDescriptorDto.fitsInline(raw)
                 ) {
                     PageDescriptorDto.pack(raw, descriptor.baseVersion)
                 } else {
@@ -230,6 +229,7 @@ abstract class BitperfectDspPlugin : Service() {
         override fun setRendererVolume(rendererId: String?, volumeFraction: Float): Boolean = false
         override fun stopRenderer(rendererId: String?) = Unit
         override fun cancelRequest(requestId: String?) = Unit
+        override fun openArtwork(artworkId: String?): android.os.ParcelFileDescriptor? = null
     }
 
     final override fun onBind(intent: Intent?): IBinder = binder

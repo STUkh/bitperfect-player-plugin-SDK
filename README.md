@@ -155,7 +155,7 @@ This repository includes a turnkey AI coding skill playbook designed specificall
 ### Skill Location & Structure
 * 🤖 **Universal Guidelines**: [`AGENTS.md`](AGENTS.md) — Architectural invariants, module maps, build commands, and security bounds.
 * 📘 **Primary Playbook**: [`.claude/skills/bitperfect-plugin-dev/SKILL.md`](.claude/skills/bitperfect-plugin-dev/SKILL.md) — Out-of-process architecture rules, manifest discovery, and implementation templates.
-* 🎨 **SDUI Schema & Vocabulary**: [`.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md`](.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md) — Pages API v1 JSON models, 12 section layouts, 120 FPS latency constraints.
+* 🎨 **SDUI Schema & Vocabulary**: [`.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md`](.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md) — Pages API v1 JSON models, 13 section layouts, 120 FPS latency constraints.
 * 🔌 **AIDL Contracts**: [`.claude/skills/bitperfect-plugin-dev/references/aidl-contract.md`](.claude/skills/bitperfect-plugin-dev/references/aidl-contract.md) — Exact AIDL signatures, parcelable DTOs, and session protocols.
 * 📖 **In-Depth Guide**: [`docs/ai-plugin-dev-skill.md`](docs/ai-plugin-dev-skill.md) — Tooling integration, trigger configurations, and prompt guides.
 

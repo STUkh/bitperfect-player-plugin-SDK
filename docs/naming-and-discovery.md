@@ -128,7 +128,7 @@ Below is a complete, production-ready manifest configuration:
 |---|---|---|---|
 | `com.bitperfect.plugin.PLUGIN_ID` | String | Unique reverse-DNS identifier matching `applicationId`. | **Yes** |
 | `com.bitperfect.plugin.CAPABILITIES` | Integer | Bitmask of declared capabilities (e.g. `265` for SOURCE + UI_TABS + PAGES). **Note:** Declaring sidebar navigation requires `CAPABILITY_UI_TABS` (bit 8). | **Yes** |
-| `com.bitperfect.plugin.MIN_HOST_API` | Integer | Minimum host API level (e.g. `4` for PAGES, `5` for DSP, `6` for extended controls, `9` for cancelRequest and `_bp_request_id` (`CANCEL_REQUEST`), `10` for `setRepeatMode` (`RECEIVER_REPEAT`)). | **Yes** |
+| `com.bitperfect.plugin.MIN_HOST_API` | Integer | Minimum host API level (e.g. `4` for PAGES, `5` for DSP, `6` for extended controls, `9` for cancelRequest and `_bp_request_id` (`CANCEL_REQUEST`), `10` for `setRepeatMode` (`RECEIVER_REPEAT`), `11` for `openArtwork` and `plugin-image://` images (`ARTWORK`)). | **Yes** |
 | `com.bitperfect.plugin.NAVIGATION_EXTENSION_ID` | String | Stable ID for sidebar navigation entry. | Required if `NAVIGATION_ROUTE` is set |
 | `com.bitperfect.plugin.NAVIGATION_TARGET` | String | Mounting surface in host UI (currently `"sidebar"`). | Optional (defaults to `"sidebar"`) |
 | `com.bitperfect.plugin.NAVIGATION_LABEL` | String / Res | Label shown in the host navigation menu. | **Yes** (if navigatable) |

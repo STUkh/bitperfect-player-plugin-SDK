@@ -153,6 +153,29 @@ class PluginPageVocabularyTest {
     }
 
     @Test
+    fun pluginImageSchemeIsKeptForImagesOnly() {
+        val ok = "plugin-image://com.example.plugin/cover_1"
+        val bad = listOf("http://x/y", "content://x/y", "file:///x/y", "data:image/png;base64,AAAA", "plugin-image:///cover_1", "plugin-image://p", "plugin-image://p/", "")
+        val cases = listOf(ok) + bad
+        val items = cases.indices.joinToString(",") { """{ "id": "i$it", "title": "I", "image": { "url": "${cases[it]}" } }""" }
+        val json = page(""", "sections": [ { "id": "s", "kind": "LIST", "items": [ $items ] } ]""")
+        val result = PluginPageParser.parse(json)
+        assertIs<PluginPageParseResult.Ok>(result)
+        val images = result.page.sections.single().items.map { it.image?.url }
+        assertEquals(ok, images[0])
+        images.drop(1).forEachIndexed { i, url -> assertNull(url, "image ${bad[i]}") }
+    }
+
+    @Test
+    fun openUrlRejectsPluginImageScheme() {
+        val json = page(""", "sections": [ { "id": "s", "kind": "LIST",
+            "items": [ { "id": "i", "title": "I", "action": { "type": "openUrl", "url": "plugin-image://p/a" } } ] } ]""")
+        val result = PluginPageParser.parse(json)
+        assertIs<PluginPageParseResult.Ok>(result)
+        assertNull(result.page.sections.single().items.single().action)
+    }
+
+    @Test
     fun openUrlHttpsIsKept() {
         val json = page(""", "sections": [ { "id": "s", "kind": "LIST",
             "items": [ { "id": "i", "title": "I", "action": { "type": "openUrl", "url": "https://x.com" } } ] } ]""")
@@ -369,6 +392,27 @@ class PluginPageVocabularyTest {
         assertIs<PluginPageParseResult.Ok>(result)
         assertEquals("QUICK_PLAY", result.page.sections.single().kind)
         assertEquals(PluginPageLimits.MAX_QUICK_PLAY, result.page.sections.single().items.size)
+    }
+
+    @Test
+    fun ultraplaySectionIsAcceptedAndTruncatedAt50() {
+        val items = (0 until PluginPageLimits.MAX_ULTRAPLAY + 1).joinToString(",") { """{ "id": "i$it", "title": "I$it" }""" }
+        val json = page(""", "sections": [ { "id": "s", "kind": "ULTRAPLAY", "count": 4812, "items": [ $items ] } ]""")
+        val result = PluginPageParser.parse(json)
+        assertIs<PluginPageParseResult.Ok>(result)
+        val section = result.page.sections.single()
+        assertEquals("ULTRAPLAY", section.kind)
+        assertEquals(50, PluginPageLimits.MAX_ULTRAPLAY)
+        assertEquals(PluginPageLimits.MAX_ULTRAPLAY, section.items.size)
+        assertEquals(4812, section.count)
+    }
+
+    @Test
+    fun ultraplaySectionWithoutCountParses() {
+        val json = page(""", "sections": [ { "id": "s", "kind": "ULTRAPLAY", "items": [ { "id": "a", "title": "A" } ] } ]""")
+        val result = PluginPageParser.parse(json)
+        assertIs<PluginPageParseResult.Ok>(result)
+        assertNull(result.page.sections.single().count)
     }
 
     @Test

@@ -48,6 +48,7 @@ A page descriptor is represented in Kotlin by `PluginPage` (or raw JSON):
 | `CHIPS` | Category filter chips | Horizontal chip selector; active chip matches `selectedId`. |
 | `HERO_CAROUSEL` | Hero promotion carousel | Large full-width artwork carousel for featured content. |
 | `QUICK_PLAY` | 3×3 quick play grid | Grid widget for instantly playing top favorite playlists/stations. |
+| `ULTRAPLAY` | Cover-art random play | Same Ultraplay widget as the host Home screen: `items` is the cover pool (each with `image` + `action`, max 50, unique ids), the first 9 covers show on the grid, optional section `count` is the total track count. Tapping a cover runs the `action` of the item with that cover, else the first item's action. |
 | `RADIO` | Single-choice radio list | Radio list with radio buttons; selection dispatches action. |
 | `BUTTONS` | Action buttons list | Vertical rows with title, subtitle, and navigation chevron. |
 | `SWITCH` | Boolean toggle row | Toggle switch based on `BpSwitch`. See section below. |
@@ -160,12 +161,16 @@ The host opens these routes itself when the user taps the artist or the album of
 ## 6. Descriptor Constraints (Enforced at Parse)
 
 To prevent resource exhaustion and keep memory footprint low:
-* **Max descriptor size**: 512 KiB per page.
+* **Max decoded descriptor size**: 4 MiB (4,194,304 UTF-8 bytes) per page, independent of compressed size. Inline raw JSON is limited to a 64 KiB UTF-16 parcel budget; GZIP/zlib Binder payloads to 128 KiB compressed and 4 MiB decoded. Larger compressed payloads use a real PFD pipe, with 4 MiB wire/decoded limits and an absolute 10-second read deadline. Legacy hosts without tiered transport require pagination within the inline budget.
+* **Ownership and errors**: consume each descriptor with `use`, off the UI thread; cancellation closes the descriptor. Corrupt, oversized or stalled input keeps the crash-safe `json == ""` result and exposes `decodeFailure` for bounded logging and retry UI. Do not log JSON contents. Two decodes and two outgoing pipe writers may run per process; larger catalogs should still paginate.
 * **Max nesting depth**: 12 levels.
+* **Pre-deserialization work limits**: at most 50,000 object/array openings and 250,000 string openings, object/array openings, commas and colons outside strings. Excess complexity rejects the page before allocating its object graph. Byte, depth and work limits are independent of collection truncation.
+* **Catalog sizing**: 40 × 500 items is a count ceiling, not guaranteed capacity for rich rows. At 4 MiB it leaves approximately 209 bytes per item before envelope overhead; use `nextPageToken` for larger catalogs. One maximum-size decode needs approximately 12 MiB for bytes plus UTF-16 text before growth and parsing overhead, so keep routine pages much smaller.
 * **Max sections per page**: 40 sections.
 * **Max items per section**: 500 items (use pagination via `nextPageToken` for larger lists).
 * **Max inline tracks per action**: 500 tracks.
 * **Timeouts**: one policy, `PluginCallPolicy` (override `callPolicy` in your service): `resolveStream` 20 s, `browse` 60 s. `renderPage` 120 s and `dispatchAction` 60 s are fixed by the contract (`PluginCallLimits`) and cannot be overridden. The host waits the plugin limit plus 10 s. Plugins below API 9 cannot be cancelled, so the host keeps its old limits for them (`renderPage` 10 s, `dispatchAction` 15 s). The host runs at most 4 binder calls per plugin at the same time.
 * **Cancellation (API 9)**: the host puts `_bp_request_id` (`PageDescriptorDto.PARAM_REQUEST_ID`) into `paramsJson` and calls `cancelRequest(id)` when the user leaves the page or the call times out. Override `onRenderPageRequest(PageRequest)` / `onDispatchActionRequest(ActionRequest)` and keep work cancellable; the SDK runs them in the service scope and frees the Binder thread on cancel. `PageRequest.params` is already parsed and has no `_bp_*` keys; the request id is in `requestId`. The older `onRenderPage` / `onRenderPageSuspend` and `onDispatchAction` / `onDispatchActionSuspend` hooks still work and get the raw `paramsJson`. For the old hooks, `String?.toParamsMap()` gives the same stripped map.
 * **Paging helpers**: `OffsetPageToken.parse(token, max)` and `OffsetPageToken.nextPageToken(offset, count, total)` for plain offset tokens; `PageEvents.invalidate(routes)` / `PageEvents.invalidateAll()` build the `pages.invalidate` event for `postEvent`.
-* **API levels**: use the named constants in `ApiLevel` (`CURRENT`, `PAGES`, `RECEIVER`, `CANCEL_REQUEST`). Renderer and DSP bases report `ApiLevel.RENDERER_DEFAULT` (7) because their `cancelRequest` does nothing.
+* **Plugin-owned images (API 11)**: an image URL (`image.url`, `track.artworkUrl`) may be `plugin-image://<pluginId>/<artworkId>` (both parts non-empty). The host calls `openArtwork(artworkId)` on that plugin; override `BitperfectSourcePlugin.openArtwork` and return a `ParcelFileDescriptor` with the image bytes, or null when unknown. The host closes the descriptor and reads at most 2 MiB. `openUrl` actions stay HTTPS-only.
+* **API levels**: use the named constants in `ApiLevel` (`CURRENT`, `PAGES`, `RECEIVER`, `CANCEL_REQUEST`, `RECEIVER_REPEAT`, `ARTWORK`). Renderer and DSP bases report `ApiLevel.RENDERER_DEFAULT` (7) because their `cancelRequest` does nothing.

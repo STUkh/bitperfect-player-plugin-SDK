@@ -84,6 +84,7 @@ data class PluginSection(
     val compact: Boolean = false,
     val loading: Boolean = false,
     val error: PluginEmptyState? = null,
+    val count: Int? = null,
 )
 
 @Serializable

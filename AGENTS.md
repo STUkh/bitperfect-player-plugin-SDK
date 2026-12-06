@@ -31,7 +31,7 @@ Read `.claude/skills/bitperfect-plugin-dev/SKILL.md` before generating, modifyin
 - **Payload Limit**: Page descriptor JSON must not exceed 512 KiB.
 - **Structural Bounds**: Maximum 12 nesting depth, 40 sections per page, 500 items per section.
 - **120 FPS Target**: Keep page serialization fast; avoid heavy computation on UI thread.
-- **Supported Section Kinds**: `LIST`, `GRID`, `SHELF`, `CHIPS`, `HERO_CAROUSEL`, `QUICK_PLAY`, `RADIO`, `BUTTONS`, `SWITCH`, `SLIDER`, `KEY_VALUE`, `TEXT`. Read `.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md` for schemas.
+- **Supported Section Kinds**: `LIST`, `GRID`, `SHELF`, `CHIPS`, `HERO_CAROUSEL`, `QUICK_PLAY`, `ULTRAPLAY`, `RADIO`, `BUTTONS`, `SWITCH`, `SLIDER`, `KEY_VALUE`, `TEXT`. Read `.claude/skills/bitperfect-plugin-dev/references/pages-vocabulary.md` for schemas.
 - **Theme**: Host renders strictly using Flat-Dark design tokens. No light mode, neon glows, or translucent blurs.
 
 ### 4. AIDL Evolution & Contracts

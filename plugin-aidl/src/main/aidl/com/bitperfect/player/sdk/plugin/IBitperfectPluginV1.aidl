@@ -77,4 +77,7 @@ interface IBitperfectPluginV1 {
 
     // PAGES (API 9): cancel the in-flight renderPage/dispatchAction tagged with this _bp_request_id.
     oneway void cancelRequest(String requestId) = 23;
+
+    // PAGES (API 11): open the bytes of a plugin-owned image (plugin-image://<pluginId>/<artworkId>); null when unknown.
+    @nullable ParcelFileDescriptor openArtwork(String artworkId) = 24;
 }

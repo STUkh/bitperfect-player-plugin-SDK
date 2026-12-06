@@ -2,7 +2,7 @@ package com.bitperfect.player.sdk.plugin.runtime
 
 import com.bitperfect.player.sdk.plugin.ApiLevel
 
-// Public constants of the Bitperfect plugin SDK, API level 10.
+// Public constants of the Bitperfect plugin SDK, API level 11.
 object PluginSdk {
     const val API_VERSION = ApiLevel.CURRENT
 
